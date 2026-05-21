@@ -11,6 +11,7 @@ from comfy.utils import common_upscale, ProgressBar
 from .logger import logger
 from .utils import BIGMAX, calculate_file_hash, get_sorted_dir_files_from_directory, validate_path, strip_path
 
+import cv2
 
 def is_changed_load_images(directory: str, image_load_cap: int = 0, skip_first_images: int = 0, select_every_nth: int = 1, **kwargs):
     if not os.path.isdir(directory):
@@ -60,12 +61,31 @@ def images_generator(directory: str, image_load_cap: int = 0, skip_first_images:
 
     iformat = "RGBA" if has_alpha else "RGB"
     def load_image(file_path):
-        i = Image.open(file_path)
-        i = ImageOps.exif_transpose(i)
-        i = i.convert(iformat)
-        i = np.array(i, dtype=np.float32)
-        #This nonsense provides a nearly 50% speedup on my system
-        torch.from_numpy(i).div_(255)
+        cv_img = cv2.imread(file_path, cv2.IMREAD_UNCHANGED)
+
+        if cv_img is not None and cv_img.dtype == np.uint16:
+            print(f"{file_path} loaded as png16")
+
+            # OpenCV loads as BGR/BGRA, so we must convert to RGB/RGBA
+            if len(cv_img.shape) == 3 and cv_img.shape[-1] == 4:
+                cv_img = cv2.cvtColor(cv_img, cv2.COLOR_BGRA2RGBA)
+            elif len(cv_img.shape) == 3 and cv_img.shape[-1] == 3:
+                cv_img = cv2.cvtColor(cv_img, cv2.COLOR_BGR2RGB)
+
+            i = cv_img.astype(np.float32)
+            # Divide by 65535 to map true 16-bit values to 0.0-1.0
+            torch.from_numpy(i).div_(65535.0)
+
+        else:
+            print(f"{file_path} loaded as png8")
+
+            i = Image.open(file_path)
+            i = ImageOps.exif_transpose(i)
+            i = i.convert(iformat)
+            i = np.array(i, dtype=np.float32)
+            #This nonsense provides a nearly 50% speedup on my system
+            torch.from_numpy(i).div_(255)
+
         if i.shape[0] != size[1] or i.shape[1] != size[0]:
             i = torch.from_numpy(i).movedim(-1, 0).unsqueeze(0)
             i = common_upscale(i, size[0], size[1], "lanczos", "center")
